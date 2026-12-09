@@ -4,13 +4,13 @@
 
 <p align="center">
   <strong>Uma URL entra. Uma nota A–F e os achados saem.</strong><br>
-  Auditoria rápida de headers, CORS, cookies, métodos HTTP e JWT — em Python puro, sem dependências.
+  Auditoria rápida de headers, CORS, cookies, métodos HTTP, JWT, TLS, OpenAPI e GraphQL — em Python puro, sem dependências.
 </p>
 
 <p align="center">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="Zero dependências" src="https://img.shields.io/badge/depend%C3%AAncias-zero-3fb950?style=flat-square">
-  <img alt="24 testes" src="https://img.shields.io/badge/testes-24%20passando-3fb950?style=flat-square">
+  <img alt="45 testes" src="https://img.shields.io/badge/testes-45%20passando-3fb950?style=flat-square">
   <img alt="Licença MIT" src="https://img.shields.io/badge/licen%C3%A7a-MIT-blue?style=flat-square">
 </p>
 
@@ -72,6 +72,10 @@ sem acesso à rede. É isso que permite testar tudo offline, em milissegundos.
 | 🍪 **Cookies** | Flags `Secure`, `HttpOnly`, `SameSite` (incl. `None` sem `Secure`) e regras do prefixo `__Host-` |
 | 🧭 **Métodos HTTP** | Com `--methods`: métodos perigosos (`TRACE`/`TRACK`/`CONNECT`) e métodos de escrita anunciados no `OPTIONS` |
 | 🎫 **JWT** | Com `--jwt`: `alg=none`, HMAC, `kid` suspeito, ausência de `exp`, token expirado ou com validade longa demais (inspeção de header/payload, sem validar assinatura) |
+| 🔐 **TLS e duplicados** | Versão do protocolo negociada, cifra fraca, certificado expirado/vencendo (≤30 dias) e headers únicos repetidos com valores conflitantes |
+| 📄 **OpenAPI** | Com `--openapi URL_OU_ARQUIVO` (JSON 3.x): operações sem autenticação declarada, servidor em HTTP e ausência de esquemas de autenticação |
+| 🚦 **Rate limit e erros** | Headers `RateLimit-*`/`Retry-After` (incl. 429 sem `Retry-After`) e corpo de resposta vazando stack trace/erro de banco/página de debug |
+| 🕸️ **GraphQL** | Com `--graphql`: introspecção (`__schema`) habilitada e sugestões de nomes de campos |
 
 ---
 
@@ -108,6 +112,12 @@ apivigia https://api.exemplo.com/health --no-cors-probe
 
 # saída em JSON (para CI/scripts) e falha se houver achado médio ou maior
 apivigia https://api.exemplo.com/health --json --fail-on medium
+
+# auditar a especificação OpenAPI (operações sem autenticação) e gerar Markdown
+apivigia https://api.exemplo.com --openapi https://api.exemplo.com/openapi.json --markdown
+
+# endpoint GraphQL: introspecção e sugestões de campos
+apivigia https://api.exemplo.com/graphql --graphql
 ```
 
 | Opção | Para que serve |
@@ -115,7 +125,10 @@ apivigia https://api.exemplo.com/health --json --fail-on medium
 | `--methods` | Também faz um `OPTIONS` para listar os métodos permitidos |
 | `--jwt TOKEN` | Inspeciona header/payload do JWT (sem validar assinatura) |
 | `--no-cors-probe` | Não envia o `Origin` de teste que detecta reflexão de CORS |
+| `--openapi URL_OU_ARQUIVO` | Audita spec OpenAPI 3.x em JSON (sem autenticação declarada etc.) |
+| `--graphql` | A URL é GraphQL: testa introspecção e sugestões de campos |
 | `--json` | Saída em JSON, para CI e scripts |
+| `--markdown` | Relatório em Markdown |
 | `--fail-on SEVERIDADE` | Retorna código 1 se houver achado dessa severidade ou maior (`info`, `low`, `medium`, `high`) |
 | `--timeout SEGUNDOS` | Timeout da requisição (padrão: 10) |
 
@@ -131,7 +144,8 @@ apivigia/
 │   ├── __init__.py
 │   └── __main__.py    ← permite rodar com python3 -m apivigia
 ├── tests/
-│   └── test_core.py   ← 24 testes, todos offline
+│   ├── test_core.py
+│   └── test_semanas.py ← semanas 2–5; 45 testes no total, todos offline
 ├── docs/
 │   └── diario.md      ← diário de bordo da evolução semanal
 ├── assets/
@@ -150,26 +164,40 @@ apivigia/
 python3 -m unittest discover -s tests -v
 ```
 
-São **24 testes** cobrindo headers, CORS, cookies, métodos, JWT e o formato
-do relatório — todos offline, sem tocar a rede.
+São **45 testes** cobrindo headers, CORS, cookies, métodos, JWT, TLS,
+headers duplicados, OpenAPI, rate limiting, stack traces, GraphQL e os
+formatos de relatório — todos offline, sem tocar a rede.
 
 ---
 
 ## Roadmap
 
 Este projeto evolui em incrementos semanais, documentados no
-[diário de bordo](docs/diario.md):
+[diário de bordo](docs/diario.md). As semanas 2–6 foram adiantadas e
+entregues de uma vez em 09/12/2026 (versão 0.6.0); a evolução diária e o
+post de segunda continuam a partir daí:
 
 - [x] **Semana 1** — headers, CORS (com sonda de reflexão), cookies, métodos,
   JWT, nota A–F, saída JSON e `--fail-on` para CI.
-- [ ] **Semana 2** — checagem de TLS (versão do protocolo e validade do
+- [x] **Semana 2** — checagem de TLS (versão do protocolo e validade do
   certificado) e detecção de headers duplicados/conflitantes.
-- [ ] **Semana 3** — leitura de especificação OpenAPI: auditar vários
+- [x] **Semana 3** — leitura de especificação OpenAPI: auditar vários
   endpoints de uma vez e apontar operações sem autenticação declarada.
-- [ ] **Semana 4** — checagens de rate limiting e de respostas de erro que
+- [x] **Semana 4** — checagens de rate limiting e de respostas de erro que
   vazam stack trace; relatório em Markdown.
-- [ ] **Semana 5** — GraphQL: introspecção habilitada e sugestões de campos.
-- [ ] **Semana 6** — empacotamento no PyPI e GitHub Action oficial.
+- [x] **Semana 5** — GraphQL: introspecção habilitada e sugestões de campos.
+- [x] **Semana 6** — pacote pronto para o PyPI (`pyproject.toml` completo,
+  wheel gerado e validado localmente; publicação pendente) e GitHub Action
+  oficial (`action.yml`) + CI de testes em Python 3.10–3.13.
+
+### Usar como GitHub Action
+
+```yaml
+- uses: raphntc/apivigia@main
+  with:
+    url: https://api.exemplo.com/health
+    fail-on: high
+```
 
 ---
 

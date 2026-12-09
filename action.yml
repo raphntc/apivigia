@@ -1,0 +1,30 @@
+name: apivigia
+description: Auditoria defensiva de APIs e headers HTTP (headers, CORS, cookies, métodos, JWT, TLS, OpenAPI, GraphQL)
+author: Raphael Marques
+branding:
+  icon: shield
+  color: green
+inputs:
+  url:
+    description: URL da API a auditar (sistemas próprios ou autorizados)
+    required: true
+  fail-on:
+    description: Severidade mínima que reprova o job (info, low, medium, high)
+    required: false
+    default: high
+  args:
+    description: Argumentos extras da CLI (ex.: --methods --markdown)
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Instalar apivigia a partir desta action
+      shell: bash
+      run: pip install "${{ github.action_path }}"
+    - name: Auditar
+      shell: bash
+      run: apivigia "${{ inputs.url }}" --fail-on "${{ inputs.fail-on }}" ${{ inputs.args }}

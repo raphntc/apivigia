@@ -277,17 +277,227 @@ def analyze_jwt(report: Report, token: str, now: float | None = None) -> None:
                        "Reduza a validade e use refresh tokens rotativos.")
 
 
+# ------------------------------------------------- semana 2: TLS e duplicados
+
+_SINGLETON_HEADERS = (
+    "strict-transport-security", "content-security-policy",
+    "x-content-type-options", "x-frame-options", "referrer-policy",
+    "permissions-policy", "access-control-allow-origin",
+    "access-control-allow-credentials", "content-type",
+)
+
+
+def analyze_duplicate_headers(report: Report, headers: dict[str, list[str]]) -> None:
+    """Headers que deveriam ser únicos, repetidos com valores conflitantes."""
+    for name in _SINGLETON_HEADERS:
+        values = headers.get(name, [])
+        if len(values) < 2:
+            continue
+        distinct = {v.strip().lower() for v in values}
+        if len(distinct) > 1:
+            report.add("duplicate-header-conflict", "medium",
+                       f"Header {name} duplicado com valores conflitantes",
+                       f"{len(values)} valores diferentes: {values!r}",
+                       "Envie o header uma única vez; proxies e navegadores podem "
+                       "interpretar duplicados de formas diferentes.")
+        else:
+            report.add("duplicate-header", "low",
+                       f"Header {name} duplicado",
+                       f"O mesmo valor foi enviado {len(values)} vezes.",
+                       "Remova a duplicação na origem (app ou proxy).")
+
+
+def analyze_tls(report: Report, tls: Mapping | None, now: float | None = None) -> None:
+    """tls: {version, cipher, cert_not_after (epoch), cert_days_left}."""
+    if not tls:
+        return
+    version = str(tls.get("version") or "")
+    m = re.search(r"(\d+)\.(\d+)", version)
+    if m and (int(m.group(1)), int(m.group(2))) < (1, 2):
+        report.add("tls-old-version", "high", f"TLS antigo negociado ({version})",
+                   "Versões abaixo de TLS 1.2 têm falhas conhecidas.",
+                   "Desabilite TLS 1.0/1.1 e exija TLS 1.2+ (ideal: 1.3).")
+    cipher = str(tls.get("cipher") or "")
+    if re.search(r"(?i)(RC4|3DES|DES-CBC|NULL|EXPORT|MD5|anon)", cipher):
+        report.add("tls-weak-cipher", "medium", f"Cifra TLS fraca ({cipher})",
+                   "A cifra negociada usa algoritmo considerado fraco.",
+                   "Restrinja as cifras a suítes modernas com forward secrecy.")
+    days = tls.get("cert_days_left")
+    if days is None and tls.get("cert_not_after") is not None:
+        now = time.time() if now is None else now
+        days = (float(tls["cert_not_after"]) - now) / 86400
+    if days is not None:
+        if days < 0:
+            report.add("tls-cert-expired", "high", "Certificado TLS expirado",
+                       f"Venceu há {abs(int(days))} dia(s).",
+                       "Renove o certificado e automatize a renovação.")
+        elif days <= 30:
+            report.add("tls-cert-expiring", "medium",
+                       f"Certificado TLS vence em {int(days)} dia(s)",
+                       "Validade curta restante aumenta o risco de indisponibilidade.",
+                       "Renove agora e automatize a renovação (ex.: ACME).")
+
+
+# ------------------------------------------------------- semana 3: OpenAPI
+
+_HTTP_METHODS = ("get", "put", "post", "delete", "patch", "options", "head", "trace")
+
+
+def openapi_operations(spec: Mapping) -> list[dict]:
+    """Lista operações {method, path, operation} de uma spec OpenAPI 3.x."""
+    ops = []
+    for path, item in (spec.get("paths") or {}).items():
+        if not isinstance(item, Mapping):
+            continue
+        for method in _HTTP_METHODS:
+            op = item.get(method)
+            if isinstance(op, Mapping):
+                ops.append({"method": method.upper(), "path": path, "operation": op})
+    return ops
+
+
+def analyze_openapi(report: Report, spec: Mapping) -> None:
+    if not isinstance(spec, Mapping) or not spec.get("paths"):
+        report.add("openapi-invalid", "medium", "Especificação OpenAPI inválida ou vazia",
+                   "Não foi encontrado o objeto 'paths' (JSON OpenAPI 3.x esperado).",
+                   "Confira a URL/arquivo da especificação.")
+        return
+    global_security = spec.get("security")
+    schemes = ((spec.get("components") or {}).get("securitySchemes") or {})
+    ops = openapi_operations(spec)
+    for server in spec.get("servers") or []:
+        url = str((server or {}).get("url") or "")
+        if url.startswith("http://"):
+            report.add("openapi-http-server", "medium", "Servidor OpenAPI em HTTP",
+                       f"servers[].url = {url}",
+                       "Declare apenas URLs HTTPS na especificação.")
+    if ops and not schemes and not global_security:
+        report.add("openapi-no-security-schemes", "low",
+                   "OpenAPI sem esquemas de autenticação declarados",
+                   "components.securitySchemes está vazio.",
+                   "Declare como a API autentica (ex.: bearer JWT, OAuth2).")
+    for entry in ops:
+        op = entry["operation"]
+        # security: [] na operação desliga explicitamente a autenticação global
+        secured = op.get("security", global_security)
+        if not secured:
+            sev = "medium" if entry["method"] in ("POST", "PUT", "PATCH", "DELETE") else "low"
+            report.add("openapi-no-auth", sev,
+                       f"Operação sem autenticação declarada: {entry['method']} {entry['path']}",
+                       "Nem a operação nem a especificação global declaram security.",
+                       "Declare security na operação ou confirme que ela é pública de propósito.")
+
+
+# ------------------------------------------- semana 4: rate limit e erros
+
+_STACK_PATTERNS = (
+    (r"Traceback \(most recent call last\)", "stack trace Python"),
+    (r'File "[^"]+", line \d+', "stack trace Python"),
+    (r"\bat [\w.$]+\([\w.$]+\.java:\d+\)", "stack trace Java"),
+    (r"\bat [\w.<>]+ \([^)]*:\d+:\d+\)", "stack trace Node.js"),
+    (r"(?i)stack trace", "menção a stack trace"),
+    (r"(?i)(SQLSTATE|ORA-\d{5}|You have an error in your SQL syntax|"
+     r"pg_query\(\)|Microsoft OLE DB|Unclosed quotation mark)", "erro de banco de dados"),
+    (r"(?i)(Django Debug|Werkzeug Debugger|DEBUG = True|"
+     r"Whoops, looks like something went wrong)", "página de debug"),
+)
+
+
+def analyze_error_body(report: Report, body: str | None) -> None:
+    if not body:
+        return
+    for pattern, label in _STACK_PATTERNS:
+        if re.search(pattern, body):
+            report.add("error-stack-trace", "medium",
+                       f"Resposta vaza detalhes internos ({label})",
+                       "O corpo da resposta contém detalhes de implementação/erro.",
+                       "Retorne erros genéricos ao cliente e registre detalhes só no log.")
+            return
+
+
+def analyze_rate_limit(report: Report, headers: dict[str, list[str]],
+                       status: int | None = None) -> None:
+    has = any(_first(headers, h) for h in (
+        "ratelimit-limit", "ratelimit-remaining", "x-ratelimit-limit",
+        "x-ratelimit-remaining", "retry-after"))
+    if status == 429 and not _first(headers, "retry-after"):
+        report.add("rate-limit-no-retry-after", "low",
+                   "HTTP 429 sem Retry-After",
+                   "O cliente não sabe quando pode tentar de novo.",
+                   "Envie Retry-After nas respostas 429.")
+    elif not has:
+        report.add("rate-limit-headers-missing", "info",
+                   "Sem headers de rate limiting",
+                   "Nenhum RateLimit/X-RateLimit/Retry-After na resposta.",
+                   "Se há limite, anuncie via headers RateLimit-*; se não há, "
+                   "considere limitar para conter abuso.")
+
+
+def report_to_markdown(report: Report) -> str:
+    lines = [f"# apivigia — {report.url}", "",
+             f"**Nota:** {report.score}/100 ({report.grade})"
+             + (f" · HTTP {report.status}" if report.status else "")
+             + f" · {len(report.findings)} achado(s)", ""]
+    if not report.findings:
+        lines.append("Nenhum achado nas checagens atuais. Isso não é um pentest.")
+    for f in report.findings:
+        lines += [f"## [{f.severity.upper()}] {f.title}", "",
+                  f.detail, "", f"**Correção:** {f.recommendation}", ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+# ------------------------------------------------------ semana 5: GraphQL
+
+def analyze_graphql(report: Report, payload) -> None:
+    """payload: dict (JSON já parseado) ou str da resposta GraphQL."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return
+    if not isinstance(payload, Mapping):
+        return
+    data = payload.get("data") or {}
+    if isinstance(data, Mapping) and data.get("__schema"):
+        report.add("graphql-introspection", "medium",
+                   "Introspecção GraphQL habilitada",
+                   "A query __schema retornou o esquema da API.",
+                   "Desabilite a introspecção em produção ou exija autenticação.")
+    for err in payload.get("errors") or []:
+        message = str((err or {}).get("message") or "")
+        if "did you mean" in message.lower():
+            report.add("graphql-field-suggestions", "low",
+                       "GraphQL sugere nomes de campos",
+                       f"Erro retornou sugestão: {message[:160]}",
+                       "Desabilite sugestões de campos em produção para "
+                       "dificultar a enumeração do esquema.")
+            break
+    analyze_error_body(report, json.dumps(payload, ensure_ascii=False))
+
+
 # -------------------------------------------------------------- agregador
 
 def analyze(url: str, headers: Mapping[str, str] | Iterable[tuple[str, str]],
             status: int | None = None, probe_origin: str | None = None,
-            allow_header: str | None = None, jwt: str | None = None) -> Report:
+            allow_header: str | None = None, jwt: str | None = None,
+            tls: Mapping | None = None, body: str | None = None,
+            check_rate_limit: bool = False,
+            openapi: Mapping | None = None, graphql=None) -> Report:
     normalized = normalize_headers(headers)
     report = Report(url=url, status=status)
     analyze_headers(report, normalized)
+    analyze_duplicate_headers(report, normalized)
+    analyze_tls(report, tls)
     analyze_cors(report, normalized, probe_origin=probe_origin)
     analyze_cookies(report, normalized)
     analyze_methods(report, allow_header)
+    if check_rate_limit:
+        analyze_rate_limit(report, normalized, status=status)
+    analyze_error_body(report, body)
+    if openapi is not None:
+        analyze_openapi(report, openapi)
+    if graphql is not None:
+        analyze_graphql(report, graphql)
     if jwt:
         analyze_jwt(report, jwt)
     order = {s: i for i, s in enumerate(reversed(SEVERITIES))}
